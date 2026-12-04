@@ -703,6 +703,8 @@
         let auth = null;
         let currentUser = null;
         let cloudReady = false;
+        const LOCAL_STORAGE_KEY = 'fitai_studio_local_state_v1';
+        const LOCAL_PHYSIQUE_KEY = 'fitai_studio_local_physique_v1';
 
         function getTodayISO() {
             const now = new Date();
@@ -907,6 +909,68 @@
             workoutRecommendations: {}
         };
 
+        // Wczytanie lokalnego stanu od razu na starcie, aby nic nie znikało po odświeżeniu
+        function loadStateFromLocalStorage() {
+            try {
+                const raw = window.localStorage?.getItem(LOCAL_STORAGE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed.profile) state.profile = { ...defaultProfile, ...parsed.profile };
+                    if (parsed.logs) state.logs = parsed.logs;
+                    if (Array.isArray(parsed.favorites)) state.favorites = parsed.favorites;
+                    if (parsed.workoutPlans) {
+                        state.workoutPlans = {
+                            chest: parsed.workoutPlans.chest || structuredClone(defaultWorkoutPlans.chest),
+                            arms: parsed.workoutPlans.arms || structuredClone(defaultWorkoutPlans.arms),
+                            legs: parsed.workoutPlans.legs || structuredClone(defaultWorkoutPlans.legs),
+                            burn: parsed.workoutPlans.burn || structuredClone(defaultWorkoutPlans.burn)
+                        };
+                    }
+                    if (parsed.workoutRecommendations) state.workoutRecommendations = parsed.workoutRecommendations;
+                    if (parsed.selectedWorkoutGoal) selectedWorkoutGoal = parsed.selectedWorkoutGoal;
+                    if (typeof parsed.autoAddMealEnabled === 'boolean') autoAddMealEnabled = parsed.autoAddMealEnabled;
+                    if (typeof parsed.userApiKey === 'string') userApiKey = parsed.userApiKey;
+                }
+
+                const rawPhys = window.localStorage?.getItem(LOCAL_PHYSIQUE_KEY);
+                if (rawPhys) {
+                    const parsedPhys = JSON.parse(rawPhys);
+                    if (Array.isArray(parsedPhys)) {
+                        physiqueEntriesState = parsedPhys.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                    }
+                }
+            } catch (err) {
+                console.warn('Nie udało się odczytać stanu z localStorage:', err);
+            }
+        }
+
+        function saveStateToLocalStorage() {
+            try {
+                const payload = {
+                    profile: state.profile,
+                    logs: state.logs,
+                    favorites: state.favorites,
+                    workoutPlans: state.workoutPlans,
+                    workoutRecommendations: state.workoutRecommendations,
+                    selectedWorkoutGoal,
+                    autoAddMealEnabled,
+                    userApiKey,
+                    updatedAt: Date.now()
+                };
+                window.localStorage?.setItem(LOCAL_STORAGE_KEY, JSON.stringify(payload));
+            } catch (err) {
+                console.warn('Nie udało się zapisać stanu w localStorage:', err);
+            }
+        }
+
+        function savePhysiqueToLocalStorage() {
+            try {
+                window.localStorage?.setItem(LOCAL_PHYSIQUE_KEY, JSON.stringify(physiqueEntriesState));
+            } catch (err) {
+                console.warn('Nie udało się zapisać historii sylwetki w localStorage:', err);
+            }
+        }
+
         function updateCloudStatusUI(status, detailText = '') {
             const dot = document.getElementById('cloud-sync-dot');
             const text = document.getElementById('cloud-sync-text');
@@ -948,6 +1012,9 @@
         }
 
         async function persistStateToCloud() {
+            // Zawsze najpierw zapisujemy lokalnie w przeglądarce, aby odświeżenie nic nie wyczyściło
+            saveStateToLocalStorage();
+
             const docRef = getUserStateDocRef();
             if (!docRef) return;
             updateCloudStatusUI('syncing');
@@ -966,7 +1033,103 @@
                 updateCloudStatusUI('connected');
             } catch (err) {
                 console.error('Błąd zapisu stanu w chmurze:', err);
-                updateCloudStatusUI('error', 'Błąd synchronizacji z chmurą');
+                updateCloudStatusUI('error', 'Zapis lokalny • Błąd chmury');
+            }
+        }
+
+        async function initCloudSync() {
+            if (!firebaseConfig) {
+                updateCloudStatusUI('error', 'Zapis lokalny • Brak konfiguracji chmury');
+                return;
+            }
+            try {
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                currentUser = auth.currentUser;
+                if (!currentUser) {
+                    updateCloudStatusUI('error', 'Zapis lokalny • Brak logowania');
+                    return;
+                }
+
+                cloudReady = true;
+                updateCloudStatusUI('connected');
+
+                const mainDocRef = getUserStateDocRef();
+                onSnapshot(mainDocRef, (snapshot) => {
+                    if (snapshot.exists()) {
+                        const data = snapshot.data();
+                        const localPayloadRaw = window.localStorage?.getItem(LOCAL_STORAGE_KEY);
+                        const localUpdatedAt = localPayloadRaw ? (JSON.parse(localPayloadRaw)?.updatedAt || 0) : 0;
+                        const cloudUpdatedAt = Number(data.updatedAt) || 0;
+
+                        // Jeśli chmura ma nowsze dane niż lokalny cache, nadpisujemy stan
+                        if (cloudUpdatedAt >= localUpdatedAt) {
+                            if (data.profile) state.profile = { ...defaultProfile, ...data.profile };
+                            if (data.logs) state.logs = data.logs;
+                            if (Array.isArray(data.favorites)) state.favorites = data.favorites;
+                            if (data.workoutPlans) {
+                                state.workoutPlans = {
+                                    chest: data.workoutPlans.chest || structuredClone(defaultWorkoutPlans.chest),
+                                    arms: data.workoutPlans.arms || structuredClone(defaultWorkoutPlans.arms),
+                                    legs: data.workoutPlans.legs || structuredClone(defaultWorkoutPlans.legs),
+                                    burn: data.workoutPlans.burn || structuredClone(defaultWorkoutPlans.burn)
+                                };
+                            }
+                            if (data.workoutRecommendations) state.workoutRecommendations = data.workoutRecommendations;
+                            if (data.selectedWorkoutGoal) selectedWorkoutGoal = data.selectedWorkoutGoal;
+                            if (typeof data.autoAddMealEnabled === 'boolean') autoAddMealEnabled = data.autoAddMealEnabled;
+                            if (typeof data.userApiKey === 'string') userApiKey = data.userApiKey;
+                            saveStateToLocalStorage();
+                        } else {
+                            // Wypychamy świeższe zmiany lokalne do chmury
+                            persistStateToCloud();
+                        }
+
+                        const autoCheckbox = document.getElementById('auto-add-meal-checkbox');
+                        if (autoCheckbox) autoCheckbox.checked = autoAddMealEnabled;
+
+                        const goalSelect = document.getElementById('workout-specific-goal');
+                        if (goalSelect) goalSelect.value = selectedWorkoutGoal;
+
+                        updateApiKeyStatusUI();
+                        loadProfileToForm();
+                        renderAll();
+                        if (window.lucide) window.lucide.createIcons();
+                    } else {
+                        persistStateToCloud();
+                    }
+                }, (error) => {
+                    console.error('Błąd nasłuchu Firestore (main):', error);
+                    updateCloudStatusUI('error', 'Zapis lokalny • Błąd odczytu chmury');
+                });
+
+                const physColRef = getPhysiqueCollectionRef();
+                onSnapshot(physColRef, (querySnapshot) => {
+                    const items = [];
+                    querySnapshot.forEach((docSnap) => {
+                        items.push({ id: docSnap.id, ...docSnap.data() });
+                    });
+                    if (items.length > 0 || physiqueEntriesState.length === 0) {
+                        physiqueEntriesState = items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                        savePhysiqueToLocalStorage();
+                    }
+                    renderPhysiqueHistory();
+                    renderWorkoutTab();
+                    if (window.lucide) window.lucide.createIcons();
+                }, (error) => {
+                    console.error('Błąd nasłuchu Firestore (physique):', error);
+                });
+            } catch (err) {
+                console.error('Błąd inicjalizacji chmury:', err);
+                updateCloudStatusUI('error', 'Zapis lokalny • Błąd połączenia z chmurą');
             }
         }
 
@@ -1154,6 +1317,11 @@
         }
 
         async function savePhysiqueEntryToCloud(entry) {
+            physiqueEntriesState = [entry, ...physiqueEntriesState.filter((item) => item.id !== entry.id)]
+                .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+            savePhysiqueToLocalStorage();
+            renderPhysiqueHistory();
+
             const colRef = getPhysiqueCollectionRef();
             if (!colRef) return;
             updateCloudStatusUI('syncing');
@@ -1162,12 +1330,16 @@
                 updateCloudStatusUI('connected');
             } catch (err) {
                 console.error('Błąd zapisu sylwetki w chmurze:', err);
-                showToast('Błąd zapisu zdjęcia w chmurze (spróbuj mniejsze zdjęcie)', 'error');
-                updateCloudStatusUI('error', 'Błąd zapisu zdjęcia');
+                showToast('Zapisano lokalnie; chmura odrzuciła większe zdjęcie', 'error');
+                updateCloudStatusUI('error', 'Zapis lokalny • Błąd chmury');
             }
         }
 
         async function deletePhysiqueEntryFromCloud(id) {
+            physiqueEntriesState = physiqueEntriesState.filter((item) => item.id !== id);
+            savePhysiqueToLocalStorage();
+            renderPhysiqueHistory();
+
             const colRef = getPhysiqueCollectionRef();
             if (!colRef) return;
             try {
@@ -2313,6 +2485,9 @@ Podaj szacowany przedział tkanki tłuszczowej (np. "16-18%"), konkretną ocenę
 
         window.addEventListener('DOMContentLoaded', async () => {
             try {
+                // Najpierw odtwarzamy lokalny zapis, żeby po odświeżeniu wszystko pojawiło się natychmiast
+                loadStateFromLocalStorage();
+
                 const datePicker = document.getElementById('date-picker');
                 if (datePicker) datePicker.value = selectedDate;
 
