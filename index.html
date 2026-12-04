@@ -685,10 +685,19 @@
         const DEFAULT_API_KEY = "";
         const MODEL_NAME = "gemini-3.5-flash-lite";
 
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'fitai-studio-default';
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'fitai-3d324';
+        const defaultFirebaseConfig = {
+            apiKey: "AIzaSyDrHeomhu97m_jpp1NGeIoh3VQNBgPDWIg",
+            authDomain: "fitai-3d324.firebaseapp.com",
+            projectId: "fitai-3d324",
+            storageBucket: "fitai-3d324.firebasestorage.app",
+            messagingSenderId: "952661230168",
+            appId: "1:952661230168:web:0e91c9ca63abcd42f7402d",
+            measurementId: "G-4Q24NNZP8X"
+        };
         const firebaseConfig = typeof __firebase_config !== 'undefined'
             ? JSON.parse(__firebase_config)
-            : null;
+            : defaultFirebaseConfig;
 
         let db = null;
         let auth = null;
